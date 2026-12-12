@@ -15,7 +15,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - name: Create project files
+      - name: Part1 build files and resources
         run: |
           mkdir -p avr/app/src/main/java/com/autovideorefresh
           mkdir -p avr/app/src/main/res/layout avr/app/src/main/res/values avr/app/src/main/res/drawable
@@ -151,7 +151,6 @@ jobs:
           </shape>
           EOF
 
-          # ---------- APP ICON ----------
           cat > $R/drawable/ic_launcher_fg.xml <<'EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
@@ -176,8 +175,11 @@ jobs:
               <item android:drawable="@drawable/ic_launcher_fg" />
           </layer-list>
           EOF
+                - name: Part2 layouts
+        working-directory: avr
+        run: |
+          R=app/src/main/res
 
-          # ---------- PAGE 1 LAYOUT ----------
           cat > $R/layout/activity_main.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
@@ -266,7 +268,6 @@ jobs:
           </ScrollView>
           EOF
 
-          # ---------- PAGE 2 LAYOUT ----------
           cat > $R/layout/activity_player.xml <<'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
@@ -329,8 +330,9 @@ jobs:
                   </LinearLayout>
               </LinearLayout>
           </LinearLayout>
-          EOF
-
+          EOF      - name: Part3 kotlin code
+        working-directory: avr
+        run: |
           K=app/src/main/java/com/autovideorefresh
 
           cat > $K/Prefs.kt <<'EOF'
@@ -348,4 +350,333 @@ jobs:
               fun getSeconds(c: Context): Int =
                   c.getSharedPreferences(FILE, Context.MODE_PRIVATE).getInt(KEY, DEFAULT)
 
-              fun setSecon
+              fun setSeconds(c: Context, v: Int) {
+                  c.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putInt(KEY, v).apply()
+              }
+          }
+          EOF
+
+          cat > $K/LinkParser.kt <<'EOF'
+          package com.autovideorefresh
+
+          enum class Platform { YOUTUBE, INSTAGRAM }
+
+          data class VideoSource(val platform: Platform, val id: String, val type: String, val url: String)
+
+          object LinkParser {
+              private val ytShort = Regex("""youtu\.be/([A-Za-z0-9_-]{11})""")
+              private val ytLong = Regex(
+                  """youtube(?:-nocookie)?\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|embed/|live/|v/)([A-Za-z0-9_-]{11})"""
+              )
+              private val ig = Regex("""instagram\.com/(?:[A-Za-z0-9_.]+/)?(p|reel|reels|tv)/([A-Za-z0-9_-]+)""")
+
+              fun parse(raw: String): VideoSource? {
+                  val s = raw.trim()
+                  if (s.isEmpty()) return null
+                  (ytShort.find(s) ?: ytLong.find(s))?.let {
+                      return VideoSource(Platform.YOUTUBE, it.groupValues[1], "video", s)
+                  }
+                  ig.find(s)?.let {
+                      val type = if (it.groupValues[1] == "reels") "reel" else it.groupValues[1]
+                      return VideoSource(Platform.INSTAGRAM, it.groupValues[2], type, s)
+                  }
+                  return null
+              }
+          }
+          EOF
+
+          cat > $K/MainActivity.kt <<'EOF'
+          package com.autovideorefresh
+
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.os.Bundle
+          import android.view.View
+          import android.view.inputmethod.EditorInfo
+          import android.widget.Toast
+          import androidx.appcompat.app.AppCompatActivity
+          import com.autovideorefresh.databinding.ActivityMainBinding
+
+          class MainActivity : AppCompatActivity() {
+              private lateinit var b: ActivityMainBinding
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  b = ActivityMainBinding.inflate(layoutInflater)
+                  setContentView(b.root)
+
+                  b.etSeconds.setText(Prefs.getSeconds(this).toString())
+                  b.btnSave.setOnClickListener { saveSeconds() }
+                  b.btnLoad.setOnClickListener { load() }
+                  b.btnPaste.setOnClickListener {
+                      val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                      val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+                      if (t.isNotBlank()) b.etUrl.setText(t) else toast("Clipboard खाली है")
+                  }
+                  b.etUrl.setOnEditorActionListener { _, id, _ ->
+                      if (id == EditorInfo.IME_ACTION_GO) { load(); true } else false
+                  }
+              }
+
+              private fun saveSeconds(): Boolean {
+                  val v = b.etSeconds.text.toString().toIntOrNull()
+                  if (v == null || v < Prefs.MIN || v > Prefs.MAX) {
+                      toast("समय ${Prefs.MIN} से ${Prefs.MAX} सेकंड के बीच डालें")
+                      return false
+                  }
+                  Prefs.setSeconds(this, v)
+                  toast("Refresh time = $v सेकंड")
+                  return true
+              }
+
+              private fun load() {
+                  if (!saveSeconds()) return
+                  val src = LinkParser.parse(b.etUrl.text.toString())
+                  if (src == null) {
+                      b.tvError.text = "❌ सही YouTube या Instagram वीडियो लिंक डालें"
+                      b.tvError.visibility = View.VISIBLE
+                      return
+                  }
+                  b.tvError.visibility = View.GONE
+                  startActivity(Intent(this, PlayerActivity::class.java).apply {
+                      putExtra("platform", src.platform.name)
+                      putExtra("id", src.id)
+                      putExtra("type", src.type)
+                      putExtra("url", src.url)
+                  })
+              }
+
+              private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+          }
+          EOF
+
+          cat > $K/PlayerActivity.kt <<'EOF'
+          package com.autovideorefresh
+
+          import android.annotation.SuppressLint
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.webkit.CookieManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebChromeClient
+          import android.webkit.WebViewClient
+          import android.widget.EditText
+          import android.widget.Toast
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.core.content.ContextCompat
+          import com.autovideorefresh.databinding.ActivityPlayerBinding
+
+          class PlayerActivity : AppCompatActivity() {
+              private lateinit var b: ActivityPlayerBinding
+              private lateinit var platform: Platform
+              private lateinit var videoId: String
+              private lateinit var type: String
+
+              private val handler = Handler(Looper.getMainLooper())
+              private var interval = Prefs.DEFAULT
+              private var remaining = Prefs.DEFAULT
+              private var running = false
+              private var refreshes = 0
+
+              private val tick = object : Runnable {
+                  override fun run() {
+                      if (!running) return
+                      remaining--
+                      if (remaining <= 0) {
+                          refreshes++
+                          loadVideo()
+                          remaining = interval
+                      }
+                      updateUi()
+                      handler.postDelayed(this, 1000)
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  b = ActivityPlayerBinding.inflate(layoutInflater)
+                  setContentView(b.root)
+
+                  platform = Platform.valueOf(intent.getStringExtra("platform") ?: "YOUTUBE")
+                  videoId = intent.getStringExtra("id").orEmpty()
+                  type = intent.getStringExtra("type") ?: "p"
+                  interval = Prefs.getSeconds(this)
+                  remaining = interval
+
+                  b.tvTitle.text = if (platform == Platform.YOUTUBE) "YOUTUBE PLAYER" else "INSTAGRAM PLAYER"
+                  b.tvNote.text = if (platform == Platform.YOUTUBE)
+                      "YouTube आधिकारिक IFrame Player API। कुछ वीडियो में owner embed/ऑटो-प्ले बंद रखता है — ऐसे में यहाँ त्रुटि दिखेगी।"
+                  else
+                      "Instagram आधिकारिक embed। Instagram embed में ऑटो-प्ले की अनुमति नहीं देता — हर Refresh के बाद Play एक बार टैप करना पड़ सकता है।"
+
+                  b.webView.apply {
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      settings.mediaPlaybackRequiresUserGesture = false
+                      settings.loadWithOverviewMode = true
+                      webViewClient = WebViewClient()
+                      webChromeClient = WebChromeClient()
+                      setBackgroundColor(0xFF000000.toInt())
+                      addJavascriptInterface(Bridge(), "Android")
+                  }
+                  CookieManager.getInstance().setAcceptThirdPartyCookies(b.webView, true)
+
+                  b.btnBack.setOnClickListener { finish() }
+                  b.btnStop.setOnClickListener { stopRefresh() }
+                  b.btnRestart.setOnClickListener { restart() }
+                  b.btnSettings.setOnClickListener { showSettings() }
+
+                  loadVideo()
+                  startTimer()
+              }
+
+              private fun loadVideo() {
+                  if (platform == Platform.YOUTUBE) {
+                      val html = YT_HTML.replace("VIDEO_ID", videoId)
+                      b.webView.loadDataWithBaseURL("https://www.youtube.com", html, "text/html", "utf-8", null)
+                  } else {
+                      b.webView.loadUrl("https://www.instagram.com/$type/$videoId/embed/")
+                  }
+              }
+
+              private fun pauseVideo() {
+                  b.webView.evaluateJavascript(
+                      "try{if(window.player&&player.pauseVideo)player.pauseVideo();}catch(e){}" +
+                          "try{document.querySelectorAll('video').forEach(function(v){v.pause();});}catch(e){}", null
+                  )
+              }
+
+              private fun startTimer() {
+                  running = true
+                  remaining = interval
+                  handler.removeCallbacks(tick)
+                  handler.postDelayed(tick, 1000)
+                  updateUi()
+              }
+
+              private fun stopRefresh() {
+                  running = false
+                  handler.removeCallbacks(tick)
+                  pauseVideo()
+                  updateUi()
+              }
+
+              private fun restart() {
+                  refreshes = 0
+                  loadVideo()
+                  startTimer()
+              }
+
+              private fun updateUi() {
+                  b.tvCountdown.text = remaining.toString()
+                  b.progress.max = interval
+                  b.progress.progress = remaining
+                  if (running) {
+                      b.tvStatus.text = "● RUNNING · Refresh #$refreshes"
+                      b.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+                  } else {
+                      b.tvStatus.text = "■ STOPPED"
+                      b.tvStatus.setTextColor(ContextCompat.getColor(this, R.color.danger))
+                  }
+                  b.btnStop.isEnabled = running
+                  b.btnStop.alpha = if (running) 1f else 0.4f
+              }
+
+              private fun showSettings() {
+                  val et = EditText(this).apply {
+                      inputType = InputType.TYPE_CLASS_NUMBER
+                      setText(interval.toString())
+                      setPadding(48, 32, 48, 32)
+                  }
+                  AlertDialog.Builder(this)
+                      .setTitle("Refresh Time (सेकंड)")
+                      .setMessage("${Prefs.MIN} से ${Prefs.MAX} के बीच")
+                      .setView(et)
+                      .setNegativeButton("Cancel", null)
+                      .setPositiveButton("Save") { _, _ ->
+                          val v = et.text.toString().toIntOrNull()
+                          if (v == null || v < Prefs.MIN || v > Prefs.MAX) {
+                              Toast.makeText(this, "गलत समय", Toast.LENGTH_SHORT).show()
+                          } else {
+                              Prefs.setSeconds(this, v)
+                              interval = v
+                              remaining = v
+                              if (running) startTimer() else updateUi()
+                          }
+                      }.show()
+              }
+
+              inner class Bridge {
+                  @JavascriptInterface
+                  fun onError(code: Int) {
+                      val msg = when (code) {
+                          2 -> "अमान्य वीडियो ID"
+                          5 -> "HTML5 प्लेयर त्रुटि"
+                          100 -> "वीडियो नहीं मिला या private है"
+                          101, 150 -> "वीडियो के owner ने embed में चलाने की अनुमति नहीं दी"
+                          152, 153 -> "इस वीडियो का embed/ऑटो-प्ले YouTube ने रोका है"
+                          else -> "YouTube त्रुटि ($code)"
+                      }
+                      runOnUiThread { b.tvNote.text = "⚠ $msg" }
+                  }
+              }
+
+              override fun onPause() {
+                  super.onPause()
+                  b.webView.onPause()
+                  handler.removeCallbacks(tick)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  b.webView.onResume()
+                  if (running) {
+                      handler.removeCallbacks(tick)
+                      handler.postDelayed(tick, 1000)
+                  }
+              }
+
+              override fun onDestroy() {
+                  handler.removeCallbacks(tick)
+                  b.webView.destroy()
+                  super.onDestroy()
+              }
+
+              companion object {
+                  private const val YT_HTML = """
+          <!DOCTYPE html><html><head>
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>html,body{margin:0;height:100%;background:#000}#player{width:100%;height:100%}</style>
+          </head><body><div id="player"></div>
+          <script>
+          var player;
+          var t=document.createElement('script');t.src='https://www.youtube.com/iframe_api';document.head.appendChild(t);
+          function onYouTubeIframeAPIReady(){
+            player=new YT.Player('player',{
+              width:'100%',height:'100%',videoId:'VIDEO_ID',
+              playerVars:{autoplay:1,playsinline:1,rel:0,controls:1,modestbranding:1},
+              events:{
+                onReady:function(e){e.target.playVideo();},
+                onError:function(e){Android.onError(e.data);}
+              }
+            });
+          }
+          </script></body></html>"""
+              }
+          }
+          EOF
+
+      - name: Build APK
+        working-directory: avr
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: AUTO-VIDEO-REFRESH-APK
+          path: avr/app/build/outputs/apk/debug/app-debug.apk

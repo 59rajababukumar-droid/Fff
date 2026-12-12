@@ -330,7 +330,8 @@ jobs:
                   </LinearLayout>
               </LinearLayout>
           </LinearLayout>
-          EOF      - name: Part3 kotlin code
+          EOF
+                - name: Part3 kotlin code
         working-directory: avr
         run: |
           K=app/src/main/java/com/autovideorefresh
